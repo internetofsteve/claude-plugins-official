@@ -73,6 +73,163 @@ prompts you don't get to peek at the moment of edit.
 
 ---
 
+## A worked example, end to end
+
+Suppose you process vendor invoices weekly and want a skill that pulls
+`vendor`, `invoice_number`, `date`, `total`, and `line_items` out of PDF
+invoices into a JSON file. Here's what skill-creator actually does, step by
+step.
+
+### 1. Interview
+
+You: *"Make me a skill for parsing invoices into JSON."*
+
+skill-creator asks: which fields matter, how to handle multi-page invoices and
+foreign currency, what the output shape is (one JSON per PDF? a batch?), do
+you have sample invoices to point at, and do you want test cases (yes — output
+is objectively checkable, so it's worth benchmarking).
+
+**Why:** pinning scope here prevents iteration 2 from arguing about whether
+handwritten totals were ever in the spec.
+
+### 2. Draft
+
+skill-creator writes a minimal first version:
+
+```
+invoice-extractor/
+├── SKILL.md              frontmatter + prose workflow
+└── evals/
+    ├── evals.json        3 test prompts, no assertions yet
+    └── files/            3 sample invoices you provided
+```
+
+No bundled scripts yet. Just instructions and the test prompts.
+
+**Why:** ship the simplest thing first, let the test cases reveal what
+scaffolding it actually needs.
+
+### 3. Run iteration 1 (and draft assertions while it runs)
+
+skill-creator spawns **six subagents in parallel** in one turn — three with
+the skill, three without (the baseline). Each gets the same prompt
+("extract fields from `invoice-N.pdf`") and saves its outputs to:
+
+```
+invoice-extractor-workspace/
+└── iteration-1/
+    ├── multi-page-invoice/
+    │   ├── with_skill/outputs/
+    │   └── without_skill/outputs/
+    ├── foreign-currency-invoice/
+    └── single-page-invoice/
+```
+
+While the runs execute, skill-creator drafts assertions per test case and
+shows them to you:
+
+- *Output is valid JSON*
+- *Output contains all 5 required fields*
+- *`total` matches the printed total on the invoice*
+- *`line_items` length matches the visible line count*
+
+**Why:** parallel runs surface variance and let you see what the skill adds
+*over* Claude unaided. Drafting assertions during the wait turns idle time
+into setup for the grader.
+
+### 4. Grade and aggregate
+
+A grader subagent checks each assertion against each output and writes
+`grading.json` with cited evidence. An aggregation script rolls everything
+into `benchmark.json`: per-assertion pass rate, time, tokens, mean ± stddev,
+deltas vs. baseline.
+
+Hypothetical numbers from this round:
+
+| Config | Pass rate | Avg time | Avg tokens |
+|---|---|---|---|
+| with_skill | 78% | 14s | 32k |
+| without_skill | 52% | 11s | 18k |
+
+The analyst pass flags a pattern: *"All 3 with-skill runs failed
+'`total` matches printed total' on the multi-page invoice — totals appear on
+page 3 and the skill is only reading page 1."*
+
+### 5. View results and leave feedback
+
+skill-creator opens an HTML viewer in your browser:
+
+- **Outputs tab**: click through each test case, see the JSON the skill
+  produced rendered inline, leave free-text feedback per case.
+- **Benchmark tab**: pass rates, timing, token deltas, per-eval breakdowns,
+  analyst notes.
+
+You write *"totals on multi-page invoices are wrong"* on the multi-page case,
+leave the others blank, click "Submit All Reviews."
+
+**Why:** aggregate stats hide patterns. The viewer is where you spot
+non-discriminating assertions ("passes 100% in both configs"), flaky evals
+("50% ± 40%"), and time/token tradeoffs.
+
+### 6. skill-creator improves the skill
+
+It reads `feedback.json` and also rereads the transcripts. It notices that
+all three with-skill runs independently wrote a similar helper to walk every
+page looking for `"Total:"` — a strong signal to bundle that work.
+
+It edits the skill:
+
+```
+invoice-extractor/
+├── SKILL.md              now references the helper, with reasoning
+└── scripts/
+    └── find_total.py     walks all pages, returns largest "Total: $X" match
+```
+
+The `SKILL.md` rewrite explains *why* the script exists rather than slapping
+an `ALWAYS USE THIS` directive on it — the skill writing guide is explicit
+that "explain the why" beats rigid musts.
+
+**Why:** when independent runs reinvent the same wheel, moving that work into
+deterministic, bundled code is one of the cheapest, most reliable wins
+available.
+
+### 7. Run iteration 2 and compare
+
+Same evals, new skill content. Outputs land in `iteration-2/` next to
+`iteration-1/`. Viewer reopens with `--previous-workspace iteration-1` so each
+test case shows the new output up top and the previous output collapsed below
+for diffing. Your previous feedback is shown under the textbox so you can
+check whether your complaint was actually addressed.
+
+Hypothetical results:
+
+| Config | Pass rate | Avg time | Avg tokens |
+|---|---|---|---|
+| with_skill | 96% | 9s | 22k |
+| without_skill | 52% | 11s | 18k |
+
+Multi-page total assertion now passes on all 3 runs. The script also made
+runs *faster and cheaper* because each agent no longer has to derive the
+helper from scratch.
+
+### 8. Package
+
+You're happy. Skip optional description optimization (your trigger is fine).
+Run `package_skill.py` and get an `invoice-extractor.skill` file you can hand
+to teammates.
+
+### What persists, what doesn't
+
+The workspace lives on disk forever — every iteration's skill snapshot,
+outputs, transcripts, grading, feedback, and `benchmark.json` are all there
+to dig back into. What *doesn't* exist today is anything that automatically
+surfaces that history when you open the same skill weeks later: the next
+session won't read iteration-1's feedback unless you point it there
+yourself.
+
+---
+
 ## What you can ask for
 
 Each example shows a prompt you might type, what skill-creator will do, and why.
